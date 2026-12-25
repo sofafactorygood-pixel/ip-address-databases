@@ -1,0 +1,53 @@
+name: Sync upstream
+
+# 只用 main 一个分支：上游内容有变化时，在 main 上追加一个提交，
+# 让文件与上游完全一致，只保留本仓库自己的 .github 目录。
+# 上游每天 force push，所以这里不合并历史，只同步文件内容。
+
+on:
+  schedule:
+    # 每 5 分钟检查一次（GitHub 允许的最短间隔，高峰期可能延迟）
+    - cron: "3-59/5 * * * *"
+  # 允许在 Actions 页面手动运行
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Sync main with upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM: https://github.com/iplocate/ip-address-databases.git
+          FORK: https://github.com/${{ github.repository }}.git
+        run: |
+          git init -q repo && cd repo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config credential.helper '!gh auth git-credential'
+
+          git fetch -q --depth=1 "$FORK" main
+          old=$(git rev-parse FETCH_HEAD)
+          git fetch -q --depth=1 "$UPSTREAM" main
+          up=$(git rev-parse FETCH_HEAD)
+
+          # 上游的全部文件 + 本仓库自己的 .github
+          git read-tree "$up"
+          git rm -r -q --cached --ignore-unmatch .github
+          git read-tree --prefix=.github/ "$old:.github"
+          tree=$(git write-tree)
+
+          if [ "$tree" = "$(git rev-parse "$old^{tree}")" ]; then
+            echo "Already up to date"
+            exit 0
+          fi
+          new=$(git log -1 --format=%B "$up" | git commit-tree "$tree" -p "$old")
+          git push -q "$FORK" "$new:refs/heads/main"
+          echo "Synced to upstream $up"
